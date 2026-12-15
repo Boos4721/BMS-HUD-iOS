@@ -1,0 +1,12 @@
+/.build/
+/.swiftpm/
+/.workflow/
+/DerivedData/
+/.tools/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.ipa
+*.p12
+*.mobileprovision
+Local.xcconfig
