@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>$(APP_DISPLAY_NAME)</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>扫描并连接车辆电池和控制器，显示实时车辆数据。</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>测量车速并记录您主动开启的骑行轨迹。</string>
+<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>骑行记录开启期间在后台保存轨迹与车速。</string>
+<key>NSMotionUsageDescription</key><string>识别您何时开始骑行。</string>
+<key>UIBackgroundModes</key><array><string>bluetooth-central</string><string>location</string></array>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>UIApplicationSupportsIndirectInputEvents</key><true/>
+</dict></plist>
