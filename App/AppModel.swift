@@ -27,9 +27,10 @@ import BMSCore
         state.history = archive
         state.settings = settingsStore.value
         bluetooth.configure(state.settings)
-        bluetooth.onReading = { [weak self] role, reading in
+        hub.changed = { [weak self] role in
             guard let self else { return }
-            if role == .battery { self.state.battery = reading } else { self.state.controller = reading }
+            if role == .battery { self.state.battery = self.hub.battery }
+            else { self.state.controller = self.hub.controller }
             self.refresh()
         }
         location.start()
@@ -45,8 +46,24 @@ import BMSCore
         bluetooth.configure(state.settings)
         location.start()
     }
-    func scan(_ role: Role) { bluetooth.scan(role) }
+    func scan(_ role: Role) {
+        if demo { endDemo() }
+        bluetooth.scan(role)
+    }
+    func deviceAction(_ role: Role) {
+        if demo { endDemo() }
+        else if bluetooth.scanRole == role { bluetooth.stopScan(role) }
+        else if bluetooth.id(role) != nil { bluetooth.disconnect(role) }
+        else { scan(role) }
+    }
+    func deviceActionTitle(_ role: Role) -> String {
+        if demo { return "退出演示" }
+        if bluetooth.scanRole == role { return "停止扫描" }
+        if bluetooth.connected[role] != nil { return "断开" }
+        return bluetooth.id(role) == nil ? "连接" : "取消连接"
+    }
     func connect(_ item: NearbyPeripheral, role: Role) {
+        if demo { endDemo() }
         if item.suggestion != nil {
             if role == .motor { state.settings.controllerProfile = item.suggestion! }
             else { state.settings.batteryProfile = item.suggestion! }
@@ -56,6 +73,7 @@ import BMSCore
         bluetooth.connect(item, role: role)
     }
     func toggleRide() {
+        if demo { endDemo() }
         let now = stamp
         if rideRecorder.isRiding {
             if let record = rideRecorder.stop(at: now) { finish(record) }
@@ -67,6 +85,7 @@ import BMSCore
         refresh()
     }
     func toggleSpeed() {
+        if demo { endDemo() }
         let now = stamp
         if speedRecorder.running {
             if let record = speedRecorder.stop(name: state.settings.vehicleName, at: now) {
@@ -82,7 +101,18 @@ import BMSCore
     }
     func clearHistory() { archive = HistoryArchive(); state.history = archive; saveHistory() }
     func archiveRides(_ rides:[RideRecord]) { archive.rides=rides;saveHistory() }
+    var canStartDemo: Bool {
+        bluetooth.scanRole == nil && Role.allCases.allSatisfy { bluetooth.id($0) == nil }
+            && !rideRecorder.isRiding && !speedRecorder.running
+    }
+    func endDemo() {
+        demo = false
+        state.battery = hub.battery
+        state.controller = hub.controller
+        refresh()
+    }
     func addDemoSample() {
+        guard canStartDemo else { return }
         demo = true
         state.batteryOnline = true; state.controllerOnline = true
         state.battery = Reading(values:["voltageV":72.4,"currentA":8.2,"powerW":594.0,"soc":76,"capacityAh":45,"remainingAh":34.2,"deltaV":0.016,"temperatureC":31.4,"seriesCount":20], cells:(0..<20).map{3.60+Double(($0*7)%20)/1000}, temperatures:[30.8,31.4], raw:["sample":1])
@@ -96,10 +126,12 @@ import BMSCore
         state.batteryOnline = bluetooth.connected[.battery] != nil || demo
         state.controllerOnline = bluetooth.connected[.motor] != nil || demo
         state.locationSpeedKmh = demo ? 38.6 : location.speedKmh
-        let meter = controller.flatMap { $0.uncalibrated ? nil : $0.values["controllerSpeedKmh"] }
-        let resolved = VehicleSpeed.resolve(source:s.speedSource, gps:state.locationSpeedKmh, controller:meter,
-                                            correctionPercent:s.speedCorrectionPercent)
-        if let resolved { state.locationSpeedKmh = resolved }
+        let trustedMotor = state.controllerOnline && controller?.uncalibrated == false ? controller : nil
+        let meter = trustedMotor?.values["controllerSpeedKmh"] ?? VehicleSpeed.controller(
+            rpm: trustedMotor?.values["motorRpm"], circumferenceMm: s.tireCircumferenceMM,
+            reductionRatio: s.reductionRatio, polePairs: s.polePairs)
+        state.locationSpeedKmh = VehicleSpeed.resolve(source:s.speedSource, gps:state.locationSpeedKmh,
+                                                     controller:meter, correctionPercent:s.speedCorrectionPercent)
         if var battery, state.batteryOnline, !battery.uncalibrated {
             var merged=battery
             if merged.values["powerW"] == nil, let v=merged.values["voltageV"], let a=merged.values["currentA"] {
@@ -113,6 +145,7 @@ import BMSCore
            let speed=state.speedKmh {
             let whPerKm=abs(voltage*current)/max(speed,3.0)
             if whPerKm.isFinite, whPerKm>0 { state.rangeKm = trustedBattery?.values["remainingAh"].map{$0*voltage/(whPerKm+0.01)} }
+            else { state.rangeKm=nil }
         } else { state.rangeKm=nil }
     }
     private var stamp: Int64 { Int64(Date.now.timeIntervalSince1970*1_000) }
@@ -123,18 +156,23 @@ import BMSCore
             let seconds=Double(Int(clock.timeIntervalSince1970)%40)
             state.locationSpeedKmh = 32 + 9*sin(seconds/6)
             if var sample=state.controller { sample.values["motorRpm"] = 1_100+260*cos(seconds/7); state.controller=sample }
-            if var sample=state.battery { sample.values["currentA"] = 7+3*sin(seconds/5); state.battery=sample }
+            if var sample=state.battery {
+                let current = 7 + 3 * sin(seconds / 5)
+                sample.values["currentA"] = current
+                sample.values["powerW"] = sample.values["voltageV"].map { $0 * current }
+                state.battery = sample
+            }
+            return
         }
         let trustedBattery = state.batteryOnline
             ? state.battery.flatMap { $0.uncalibrated ? nil : $0 }
             : nil
         let voltage = trustedBattery?.values["voltageV"]
         let current = trustedBattery?.values["currentA"]
-        let gps = demo ? state.locationSpeedKmh : location.speedKmh
         let wasRiding = rideRecorder.isRiding
         if let done=rideRecorder.update(RideInput(timestamp:stamp,
-            online:state.batteryOnline || state.controllerOnline || demo,
-            speedKmh:state.speedKmh ?? 0,gpsSpeedKmh:gps,
+            online:state.batteryOnline || state.controllerOnline,
+            speedKmh:state.speedKmh ?? 0,gpsSpeedKmh:location.speedKmh,
             accelerationStdDev:location.accelerationStdDev,voltageV:voltage,currentA:current,
             point:location.lastPoint,autoStart:state.settings.autoStartRide)) { finish(done) }
         if !wasRiding && rideRecorder.isRiding { location.startRecording() }

@@ -16,11 +16,10 @@ struct NearbyPeripheral: Identifiable {
     private(set) var nearby: [Role: [NearbyPeripheral]] = [.battery: [], .motor: []]
     private(set) var connected: [Role: String] = [:]
     private(set) var notices: [Role: String] = [.battery: "未连接", .motor: "未连接"]
-    private(set) var lastSample = Date.distantPast
-    var onReading: ((Role, Reading) -> Void)?
     private let hub: TelemetryHub
     private var central: CBCentralManager!
-    private var scanRole: Role?
+    private(set) var scanRole: Role?
+    private var scanTimer: Task<Void, Never>?
     private var settings = UserSettings()
     private var sessions: [Role: Session] = [:]
     private final class Session {
@@ -55,18 +54,33 @@ struct NearbyPeripheral: Identifiable {
     }
     func configure(_ settings: UserSettings) { self.settings = settings }
     func scan(_ role: Role) {
-        guard bluetoothState == .poweredOn else { notices[role] = "请先打开蓝牙"; return }
+        if let previous = scanRole { stopScan(previous) }
+        guard bluetoothState == .poweredOn else {
+            switch bluetoothState {
+            case .unsupported: notices[role] = "当前设备不支持蓝牙"
+            case .unauthorized: notices[role] = "请在系统设置中允许蓝牙访问"
+            default: notices[role] = "请先打开蓝牙"
+            }
+            return
+        }
         scanRole = role
         nearby[role] = []
-        central.stopScan()
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         notices[role] = "正在扫描附近设备"
-        Task { [weak self] in
+        scanTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
-            guard let self, self.scanRole == role else { return }
-            self.central.stopScan(); self.scanRole = nil
+            guard !Task.isCancelled, let self, self.scanRole == role else { return }
+            self.stopScan(role)
             self.notices[role] = self.nearby[role]?.isEmpty == false ? "选择一个设备连接" : "未发现设备，请靠近车辆后重试"
         }
+    }
+    func stopScan(_ role: Role) {
+        guard scanRole == role else { return }
+        scanTimer?.cancel()
+        scanTimer = nil
+        central.stopScan()
+        scanRole = nil
+        notices[role] = "已停止扫描"
     }
     func connect(_ item: NearbyPeripheral, role: Role) {
         disconnect(role)
@@ -82,7 +96,8 @@ struct NearbyPeripheral: Identifiable {
         central.connect(item.peripheral)
     }
     func disconnect(_ role: Role) {
-        scanRole = scanRole == role ? nil : scanRole
+        stopScan(role)
+        nearby[role] = []
         guard let s = sessions.removeValue(forKey: role) else { hub.clear(role); return }
         s.epoch = UUID(); s.flowTimer?.cancel(); s.pollTimer?.cancel(); s.startupTimer?.cancel(); s.watchdog?.cancel()
         if s.peripheral.state != .disconnected { central.cancelPeripheralConnection(s.peripheral) }
@@ -226,9 +241,10 @@ struct NearbyPeripheral: Identifiable {
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard let s = session(p), error == nil, let data = c.value else { return }
         for sample in s.decoder.ingest(Array(data)) {
-            s.hasTelemetry = true; lastSample = .now
+            s.hasTelemetry = true
             notices[s.role] = s.decoder.notice ?? "实时数据正常"
-            onReading?(s.role, sample)
+            hub.update(DeviceSample(role: s.role, peripheralID: p.identifier,
+                                    name: p.name ?? "车辆设备", reading: sample))
         }
     }
     func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
