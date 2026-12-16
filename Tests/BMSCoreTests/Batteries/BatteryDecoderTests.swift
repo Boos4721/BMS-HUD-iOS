@@ -25,6 +25,50 @@ struct BatteryDecoderTests {
         #expect(valid.poll().first?.dropFirst(7).prefix(6).elementsEqual([1, 2, 3, 4, 5, 6]) == true)
     }
 
+    @Test func antLegacyAndQueryFramesRetainCellsCapacityAndSignedCurrent() throws {
+        func setBE(_ value: UInt32, at offset: Int, in bytes: inout [UInt8]) {
+            bytes[offset] = UInt8(value >> 24); bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 16)
+            bytes[offset + 2] = UInt8(truncatingIfNeeded: value >> 8); bytes[offset + 3] = UInt8(truncatingIfNeeded: value)
+        }
+        var legacy = [UInt8](repeating: 0, count: 140)
+        legacy[0] = 0xaa; legacy[1] = 0x55; legacy[123] = 4
+        legacy[4] = 0; legacy[5] = 144
+        for cell in 0..<4 { legacy[6 + cell * 2] = 0x0e; legacy[7 + cell * 2] = 0x10 }
+        legacy[72] = 0xff; legacy[73] = 0xce; legacy[74] = 60
+        legacy[95] = 0; legacy[96] = 31
+        setBE(1234, at: 87, in: &legacy); legacy[91] = 0x01; legacy[92] = 0x18
+        setBE(100_000_000, at: 75, in: &legacy); setBE(80_000_000, at: 79, in: &legacy)
+        let sum = legacy[4..<138].reduce(0) { $0 + Int($1) }
+        legacy[138] = UInt8(truncatingIfNeeded: sum >> 8); legacy[139] = UInt8(truncatingIfNeeded: sum)
+        let ant = BatteryDecoder(profile: "ant")
+        let oldReading = try #require(ant.ingest(legacy).first)
+        #expect(oldReading.values["voltageV"] == 14.4 && oldReading.values["currentA"] == -5)
+        #expect(oldReading.values["capacityAh"] == 100 && oldReading.values["remainingAh"] == 80)
+        #expect(oldReading.cells.count == 4 && oldReading.values["temperatureC"] == 31)
+        #expect(ant.poll().count == 1)
+
+        var query = [UInt8](repeating: 0, count: 100)
+        query[0] = 0x7e; query[1] = 0xa1; query[2] = 0x11; query[5] = 90
+        query[8] = 0; query[9] = 4
+        for cell in 0..<4 { query[34 + cell * 2] = 0x10; query[35 + cell * 2] = 0x0e }
+        query[46] = 0xa0; query[47] = 0x05 // 14.4 V
+        query[48] = 100; query[49] = 0 // 10 A at the standard 0.1 scale
+        query[50] = 85; query[52] = 95
+        query[58] = 0x00; query[59] = 0xe1; query[60] = 0xf5; query[61] = 0x05 // 100 Ah
+        query[62] = 0x80; query[63] = 0x1d; query[64] = 0x2c; query[65] = 0x04 // 70 Ah
+        query[70] = 144
+        query[96] = 0; query[97] = 0; query[98] = 0xaa; query[99] = 0x55
+        let crc = BatteryBytes.crc(query[1..<96])
+        query[96] = UInt8(truncatingIfNeeded: crc); query[97] = UInt8(crc >> 8)
+        let fresh = try #require(ant.ingest(query).first)
+        #expect(fresh.values["voltageV"] == 14.4 && fresh.values["soc"] == 85)
+        #expect(fresh.values["currentA"] == 10 && fresh.cells.count == 4)
+        #expect(fresh.values["capacityAh"] == 100 && fresh.values["remainingAh"] == 70)
+        #expect(fresh.values["soh"] == 95)
+        var corrupt = query; corrupt[35] ^= 1
+        #expect(ant.ingest(corrupt).isEmpty)
+    }
+
     @Test func unknownProfilesFailClearlyWithoutSendingBytes() {
         let decoder = BatteryDecoder(profile: "made-up")
         #expect(decoder.notice?.contains("不支持") == true)
@@ -42,6 +86,33 @@ struct BatteryDecoderTests {
         #expect(result?.values["currentA"] == 1)
         #expect(result?.values["soc"] == 82)
         #expect(decoder.ingest(frame).count == 1)
+    }
+
+    @Test func dalyD2FrameAndResetKeepNegotiatedTransportIndependent() throws {
+        var frame = [UInt8](repeating: 0, count: 129)
+        frame[0] = 0xd2; frame[1] = 3; frame[2] = 124
+        frame[83] = 2; frame[84] = 8 // 52 V
+        frame[85] = 0x75; frame[86] = 0x3a // +1 A after offset
+        frame[87] = 3; frame[88] = 0x20 // 80% SOC
+        for cell in 0..<4 { frame[3 + cell * 2] = 0x0c; frame[4 + cell * 2] = 0xe4 }
+        frame[99] = 0x02; frame[100] = 0xee
+        frame[101] = 0; frame[102] = 4
+        frame[103] = 0; frame[104] = 1
+        frame[109] = 1; frame[111] = 1
+        let crc = BatteryBytes.crc(frame.dropLast(2))
+        frame[127] = UInt8(crc >> 8); frame[128] = UInt8(truncatingIfNeeded: crc)
+        let decoder = BatteryDecoder(profile: "daly")
+        #expect(decoder.ingest(Array(frame.prefix(40))).isEmpty)
+        let reading = try #require(decoder.ingest(Array(frame.dropFirst(40))).first)
+        #expect(reading.values["voltageV"] == 52 && reading.values["soc"] == 80)
+        #expect(reading.cells.count == 4 && reading.values["remainingAh"] == 75)
+        #expect(reading.values["chargeMosState"] == 1 && reading.values["dischargeMosState"] == 1)
+        decoder.reset()
+        let resetCommands = (0..<9).compactMap { _ in decoder.poll().first }
+        #expect(resetCommands.count == 9)
+        #expect(Set(resetCommands.map(String.init(describing:))).count == 9)
+        var corrupt = frame; corrupt[87] ^= 1
+        #expect(decoder.ingest(corrupt).isEmpty)
     }
 
     @Test func jbdPacketIsReassembledAndApplicationCurrentSignIsNormalized() {

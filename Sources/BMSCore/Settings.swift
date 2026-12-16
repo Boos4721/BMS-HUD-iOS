@@ -38,20 +38,20 @@ public struct UserSettings: Sendable, Codable, Equatable {
     public var history = HistoryArchive()
     public init(settings: UserSettings = UserSettings()) { self.settings = settings }
     public var speedKmh: Double? {
-        locationSpeedKmh ?? controller.flatMap { $0.uncalibrated ? nil : $0.values["controllerSpeedKmh"] }
+        locationSpeedKmh.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
     public func display(_ key: String) -> String {
         let trustedBattery = battery.flatMap { $0.uncalibrated ? nil : $0 }
         let trustedController = controller.flatMap { $0.uncalibrated ? nil : $0 }
         if key == "powerW" {
-            guard let p = trustedBattery?.values[key] ?? trustedController?.values["powerW"] else { return "--" }
+            guard let p = trustedBattery?.measurement(key) ?? trustedController?.measurement("powerW") else { return "--" }
             return String(format: "%.0f", p)
         }
         if key == "batteryRemainingPercent" {
-            guard let value = trustedBattery?.values[key] else { return "--" }
+            guard let value = trustedBattery?.measurement(key) ?? trustedBattery?.measurement("soc") else { return "--" }
             return String(format: "%.0f%%", value)
         }
-        let value = key == "speedKmh" ? speedKmh : trustedBattery?.values[key] ?? trustedController?.values[key]
+        let value = key == "speedKmh" ? speedKmh : trustedBattery?.measurement(key) ?? trustedController?.measurement(key)
         guard let value else { return controller?.text[key] ?? battery?.text[key] ?? "--" }
         return String(format: "%.1f", value)
     }

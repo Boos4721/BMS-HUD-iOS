@@ -44,14 +44,7 @@ struct HUDRoot: View {
 
     var body: some View {
         Group {
-            if classic {
-                TabView(selection:$page) {
-                    ForEach(Page.allCases) { item in content(item).tabItem { Label(item.rawValue,systemImage:item.icon) }.tag(item) }
-                }
-                .tint(Color(red:1,green:0.82,blue:0.12))
-                .toolbarBackground(Color(red:0.07,green:0.08,blue:0.075),for:.tabBar)
-                .toolbarBackground(.visible,for:.tabBar)
-            } else if width == .regular {
+            if width == .regular && !classic {
                 NavigationSplitView {
                     List {
                         ForEach(Page.allCases) { item in
@@ -70,43 +63,31 @@ struct HUDRoot: View {
                         ZStack { Color(uiColor:.systemGroupedBackground).ignoresSafeArea(); content(page) }
                             .navigationTitle(page.rawValue)
                             .toolbarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement:.topBarTrailing) {
-                                Menu {
-                                    Button("连接电池",systemImage:"battery.100percent") { model.scan(.battery) }
-                                    Button("连接控制器",systemImage:"bolt.car") { model.scan(.motor) }
-                                    Button("演示数据",systemImage:"play.rectangle") { model.addDemoSample() }
-                                } label:{Image(systemName:"plus.circle").font(.title3)}
-                            } }
+                            .toolbar { connectionToolbar }
                     }
                 }
             } else {
                 NavigationStack {
                     ZStack {
-                        Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                        (classic ? Color(red:0.055,green:0.065,blue:0.06) : Color(uiColor:.systemGroupedBackground)).ignoresSafeArea()
                         content(page)
                     }
                     .navigationTitle(page.rawValue)
                     .toolbarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement:.topBarTrailing) {
-                            HStack(spacing:8) {
-                                connectionDot(model.state.batteryOnline || model.state.controllerOnline)
-                                Menu {
-                                    Button("连接电池",systemImage:"battery.100percent") { model.scan(.battery) }
-                                    Button("连接控制器",systemImage:"bolt.car") { model.scan(.motor) }
-                                    Button("演示数据",systemImage:"play.rectangle") { model.addDemoSample() }
-                                } label: { Image(systemName:"plus.circle").font(.title3) }
-                            }
-                        }
-                    }
-                    .safeAreaInset(edge:.bottom,spacing:0) { nativeBar }
+                    .toolbar { connectionToolbar }
+                    .safeAreaInset(edge:.bottom,spacing:0) { pageBar }
                 }
             }
         }
         .preferredColorScheme(selectedColorScheme)
-        .onChange(of:model.state.settings) { _, _ in model.settingsChanged() }
+        .tint(classic ? Color(red:1,green:0.82,blue:0.12) : .accentColor)
+        .onAppear { updateIdleTimer(for: scene) }
+        .onChange(of:model.state.settings) { _, _ in
+            model.settingsChanged()
+            updateIdleTimer(for: scene)
+        }
         .onChange(of:scene) { _, phase in
-            UIApplication.shared.isIdleTimerDisabled = model.state.settings.keepAwake && phase == .active
+            updateIdleTimer(for: phase)
             if phase == .active { model.settingsChanged() }
         }
         .fileExporter(isPresented:$fileExport,document:BackupDocument(data:exportData),contentType:.json,
@@ -126,45 +107,75 @@ struct HUDRoot: View {
         } message: { Text(error) }
     }
     private var selectedColorScheme: ColorScheme? {
-        switch model.state.settings.theme { case "light", "ios": .light; case "dark": .dark; default: nil }
+        if classic { return .dark }
+        switch model.state.settings.theme {
+        case "light", "ios": return .light
+        case "dark": return .dark
+        default: return nil
+        }
     }
-    private var nativeBar: some View {
+    private func updateIdleTimer(for phase: ScenePhase) {
+        UIApplication.shared.isIdleTimerDisabled = model.state.settings.keepAwake && phase == .active
+    }
+    private var connectionToolbar: some ToolbarContent {
+        ToolbarItem(placement:.topBarTrailing) {
+            HStack(spacing:8) {
+                connectionDot(model.state.batteryOnline || model.state.controllerOnline, demo:model.demo)
+                Menu {
+                    Button("连接电池",systemImage:"battery.100percent") { startScan(.battery) }
+                    Button("连接控制器",systemImage:"bolt.car") { startScan(.motor) }
+                    Button(model.demo ? "退出演示" : "演示数据",systemImage:model.demo ? "stop.circle" : "play.rectangle") {
+                        if model.demo { model.endDemo() } else { model.addDemoSample() }
+                    }
+                } label: { Image(systemName:"plus.circle").font(.title3) }
+            }
+        }
+    }
+    private var pageBar: some View {
         HStack(spacing:2) {
             ForEach(Page.allCases) { item in
                 Button { page=item } label: {
                     VStack(spacing:4) {
-                        Image(systemName:item.icon).font(.system(size:19,weight:page == item ? .semibold : .regular))
-                        Text(item.rawValue).font(.system(size:10,weight:page == item ? .semibold : .regular))
+                        Image(systemName:item.icon).font(.system(size:18,weight:page == item ? .semibold : .regular))
+                        Text(item.rawValue).font(.system(size:10,weight:page == item ? .semibold : .regular)).lineLimit(1)
                     }
-                    .foregroundStyle(page == item ? Color.accentColor : .secondary)
-                    .frame(maxWidth:.infinity).frame(height:52)
+                    .foregroundStyle(page == item ? (classic ? Color(red:1,green:0.82,blue:0.12) : Color.accentColor) : .secondary)
+                    .frame(maxWidth:.infinity).frame(height:54)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(item.rawValue)
             }
         }
-        .padding(.horizontal,4)
-        .background(.bar)
-        .overlay(alignment:.top) { Rectangle().fill(.quaternary).frame(height:0.5) }
+        .padding(.horizontal,3)
+        .frame(maxWidth:780)
+        .background(classic ? Color(red:0.08,green:0.09,blue:0.085) : Color(uiColor:.systemBackground))
+        .frame(maxWidth:.infinity)
+        .overlay(alignment:.top) { Rectangle().fill(classic ? Color.white.opacity(0.1) : Color.primary.opacity(0.12)).frame(height:0.5) }
     }
     @ViewBuilder private func content(_ destination: Page) -> some View {
         Group {
             switch destination {
-            case .dashboard: DashboardPage(model:model,classic:classic,onScan:{model.scan($0)})
-            case .controller: ControllerPage(model:model,onScan:{model.scan(.motor)})
-            case .battery: BatteryPage(model:model,onScan:{model.scan(.battery)})
+            case .dashboard: DashboardPage(model:model,classic:classic,onScan:{startScan($0)})
+            case .controller: ControllerPage(model:model,classic:classic)
+            case .battery: BatteryPage(model:model,classic:classic)
             case .rides: RidePage(model:model)
             case .speed: SpeedPage(model:model)
-            case .settings: SettingsPage(model:model,export:{category in
+            case .settings: SettingsPage(model:model,scan:{startScan($0)},export:{category in
                 do { exportData=try model.export(category);fileExport=true } catch { self.error=error.localizedDescription }
-            },importFile:{fileImport=true})
+            },importFile:{fileImport=true},exportDiagnostics:{
+                do { exportData=try model.exportDiagnostics();fileExport=true } catch { self.error=error.localizedDescription }
+            })
             }
         }
         .id(destination)
     }
-    private func connectionDot(_ online:Bool)->some View {
-        Circle().fill(online ? .green : .gray.opacity(0.5)).frame(width:8,height:8).accessibilityLabel(online ? "已连接" : "未连接")
+    private func connectionDot(_ online:Bool, demo:Bool)->some View {
+        Circle().fill(online ? .green : .gray.opacity(0.5)).frame(width:8,height:8).accessibilityLabel(demo ? "演示数据" : online ? "已连接" : "未连接")
+    }
+    private func startScan(_ role:Role) {
+        page = role == .battery ? .battery : .controller
+        model.scan(role)
     }
 }
 
@@ -193,10 +204,10 @@ private struct DashboardPage: View {
     }
     private var status:some View {
         HStack(spacing:10) {
-            Label(model.state.batteryOnline ? "电池已连接":"电池未连接",systemImage:"battery.100percent")
+            Label(model.demo ? "电池演示" : model.state.batteryOnline ? "电池已连接":"电池未连接",systemImage:"battery.100percent")
                 .foregroundStyle(model.state.batteryOnline ? .green:.secondary)
             Spacer(minLength:4)
-            Label(model.state.controllerOnline ? "控制器已连接":"控制器未连接",systemImage:"bolt.car")
+            Label(model.demo ? "控制器演示" : model.state.controllerOnline ? "控制器已连接":"控制器未连接",systemImage:"bolt.car")
                 .foregroundStyle(model.state.controllerOnline ? .green:.secondary)
         }
         .font(.caption.weight(.medium)).padding(.horizontal,4).padding(.vertical,5)
@@ -261,95 +272,139 @@ private struct DashboardPage: View {
 
 private struct ControllerPage:View {
     @Bindable var model:AppModel
-    var onScan:()->Void
+    var classic:Bool
+    private var reading:Reading? { model.state.controller }
+    private let columns=[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)]
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 HStack {
                     VStack(alignment:.leading,spacing:4) {
-                        Text(model.state.settings.controllerProfile.uppercased()).font(.title2.bold())
-                        Text(model.bluetooth.connected[.motor] ?? model.bluetooth.notices[.motor] ?? "未连接").font(.caption).foregroundStyle(.secondary)
+                        Text(localizedProfileName(role: .motor, profile: model.state.settings.controllerProfile)).font(.title2.bold())
+                        Text(model.demo ? "演示数据" : model.bluetooth.connected[.motor] ?? model.bluetooth.notices[.motor] ?? "未连接").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { if model.state.controllerOnline { model.bluetooth.disconnect(.motor) } else { onScan() } } label: {
-                        Label(model.state.controllerOnline ? "断开":"连接",systemImage:model.state.controllerOnline ? "xmark.circle":"antenna.radiowaves.left.and.right")
+                    Button { model.deviceAction(.motor) } label: {
+                        Label(model.deviceActionTitle(.motor),systemImage:model.demo ? "play.slash" : model.state.controllerOnline ? "xmark.circle":"antenna.radiowaves.left.and.right")
                     }.buttonStyle(.borderedProminent)
                 }
-                HStack(spacing:10) {
-                    BigMetric(title:"母线电压",value:value("busVoltageV",digits:1),unit:"V",icon:"bolt")
-                    BigMetric(title:"母线电流",value:value("busCurrentA",digits:1),unit:"A",icon:"arrow.left.arrow.right")
-                }
-                HStack(spacing:10) {
-                    BigMetric(title:"相线电流",value:value("phaseCurrentSingleA",digits:1),unit:"A",icon:"waveform.path")
-                    BigMetric(title:"电机转速",value:value("motorRpm",digits:0),unit:"rpm",icon:"gearshape.2")
-                }
-                LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
-                    ForEach([("mosTemperatureC","MOS 温度","°C"),("motorTemperatureC","电机温度","°C"),("controllerSpeedKmh","控制器速度","km/h"),("throttlePercent","转把","%"),("controllerSupplyVoltageV","控制器供电","V")],id:\.0) { key,title,unit in
-                        MetricRow(title:title,value:value(key,digits:1),unit:unit)
+                VStack(alignment:.leading,spacing:9) {
+                    Text("实时电气").font(.headline)
+                    LazyVGrid(columns:columns,spacing:10) {
+                        ForEach(Instrument.electrical(profile:model.state.settings.controllerProfile,reading:reading)) { item in
+                            InstrumentMetricCard(instrument:item,reading:reading,classic:classic)
+                        }
                     }
                 }
-                Text("车辆状态").font(.headline).padding(.top,4)
-                HStack(spacing:7) {
-                    ForEach([model.state.controller?.text["gearText"],model.state.controller?.text["speedModeText"],model.state.controller?.text["directionText"],model.state.controller?.text["runtimeStateText"]].compactMap{$0}.filter{!$0.isEmpty},id:\.self) { label in Text(label).font(.caption.bold()).padding(.horizontal,11).padding(.vertical,7).background(.thinMaterial,in:Capsule()) }
+                VStack(alignment:.leading,spacing:9) {
+                    Text("相电流").font(.headline)
+                    LazyVGrid(columns:columns,spacing:10) {
+                        ForEach(Instrument.phaseItems(profile:model.state.settings.controllerProfile,reading:reading)) { item in
+                            InstrumentMetricCard(instrument:item,reading:reading,classic:classic)
+                        }
+                    }
                 }
-                if let fault=model.state.controller?.text["faultText"],!fault.isEmpty { Label(fault,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.red).font(.subheadline) }
-                if let raw=model.state.controller?.raw,!raw.isEmpty {
-                    Text("原始读数").font(.headline)
-                    LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) {
-                        ForEach(raw.keys.sorted(),id:\.self) { key in Label("\(key)  \(raw[key] ?? 0)",systemImage:"number").font(.caption.monospaced()).lineLimit(1) }
-                    }.hudCard(classic:false)
+                VStack(alignment:.leading,spacing:9) {
+                    Text("运行状态").font(.headline)
+                    if statusLabels.isEmpty {
+                        Text("等待运行状态").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:90),alignment:.leading)],alignment:.leading,spacing:8) {
+                            ForEach(statusLabels,id:\.self) { label in
+                                Text(label).font(.caption.bold()).padding(.horizontal,10).padding(.vertical,7).background(.thinMaterial,in:Capsule())
+                            }
+                        }
+                    }
                 }
-                if model.state.controller?.uncalibrated == true {
-                    Label("甲胄读数未进行实车标定。只有已落在安全量程内的读数才会附单位显示。",systemImage:"exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading).hudCard(classic:false)
+                if let fault=reading?.text["faultText"],!fault.isEmpty {
+                    Label(localizedHardwareText(fault),systemImage:"exclamationmark.triangle.fill")
+                        .foregroundStyle(.red).font(.subheadline).hudCard(classic:classic)
                 }
-                Label(model.bluetooth.notices[.motor] ?? "等待控制器数据",systemImage:"antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(.secondary)
-                if !model.bluetooth.nearby[.motor,default:[]].isEmpty { DevicePicker(model:model,role:.motor) }
+                if let code=reading?.text["rawFaultCode"],!code.isEmpty {
+                    LabeledContent("故障码",value:code).font(.caption.monospaced()).hudCard(classic:classic)
+                }
+                if let raw=reading?.raw,!raw.isEmpty {
+                    DisclosureGroup("原始读数") {
+                        LazyVGrid(columns:columns,alignment:.leading,spacing:9) {
+                            ForEach(raw.keys.sorted(),id:\.self) { key in
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(localizedRawLabel(key)).font(.caption).foregroundStyle(.secondary)
+                                    Text("\(raw[key] ?? 0)").font(.caption.monospaced())
+                                }.frame(maxWidth:.infinity,alignment:.leading)
+                            }
+                        }.padding(.top,10)
+                    }.hudCard(classic:classic)
+                }
+                if reading?.uncalibrated == true {
+                    Label("甲胄读数尚未实车标定。原始整数可在上方核对，电气仪表暂不显示单位读数。",systemImage:"exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading).hudCard(classic:classic)
+                }
+                Label(model.demo ? "演示数据" : model.bluetooth.notices[.motor] ?? "等待控制器数据",systemImage:"antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(.secondary)
+                if !model.bluetooth.nearby[.motor,default:[]].isEmpty { DevicePicker(model:model,role:.motor,classic:classic) }
             }.padding(16).frame(maxWidth:760).frame(maxWidth:.infinity)
         }
     }
-    private func value(_ key:String,digits:Int)->String {
-        guard model.state.controller?.uncalibrated != true else { return "--" }
-        guard let number=model.state.controller?.values[key],number.isFinite else{return "--"}
-        return number.formatted(.number.precision(.fractionLength(digits)))
+    private var statusLabels: [String] {
+        ["gearText","speedModeText","directionText","runtimeStateText"].compactMap { key in
+            guard let value=reading?.text[key],!value.isEmpty else { return nil }
+            return localizedControllerStatus(value)
+        }
     }
 }
 
 private struct BatteryPage:View {
     @Bindable var model:AppModel
-    var onScan:()->Void
+    var classic:Bool
     private var reading:Reading?{model.state.battery}
+    private var batteryItems:[Instrument] {
+        let pinned:[Instrument]=[.voltageV,.currentA,.powerW,.soc]
+        return pinned
+            + Instrument.battery.filter { !pinned.contains($0) && $0.number(reading) != nil }
+            + Instrument.extraBattery.filter { $0.number(reading) != nil }
+    }
+    private let columns=[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)]
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 HStack {
-                    VStack(alignment:.leading,spacing:4){Text(model.state.settings.batteryProfile.uppercased()).font(.title2.bold());Text(model.bluetooth.connected[.battery] ?? model.bluetooth.notices[.battery] ?? "未连接").font(.caption).foregroundStyle(.secondary)}
+                    VStack(alignment:.leading,spacing:4){Text(localizedProfileName(role: .battery, profile: model.state.settings.batteryProfile)).font(.title2.bold());Text(model.demo ? "演示数据" : model.bluetooth.connected[.battery] ?? model.bluetooth.notices[.battery] ?? "未连接").font(.caption).foregroundStyle(.secondary)}
                     Spacer()
-                    Button { if model.state.batteryOnline { model.bluetooth.disconnect(.battery) } else { onScan() } } label:{Label(model.state.batteryOnline ? "断开":"连接",systemImage:model.state.batteryOnline ? "xmark.circle":"antenna.radiowaves.left.and.right")}.buttonStyle(.borderedProminent)
+                    Button { model.deviceAction(.battery) } label:{Label(model.deviceActionTitle(.battery),systemImage:model.demo ? "play.slash" : model.state.batteryOnline ? "xmark.circle":"antenna.radiowaves.left.and.right")}.buttonStyle(.borderedProminent)
                 }
-                HStack(spacing:10){BigMetric(title:"电池电压",value:value("voltageV",1),unit:"V",icon:"bolt.fill");BigMetric(title:"电池电流",value:value("currentA",1),unit:"A",icon:"arrow.left.arrow.right")}
-                HStack(spacing:10){BigMetric(title:"功率",value:value("powerW",0),unit:"W",icon:"bolt.circle");BigMetric(title:"剩余电量",value:value("soc",0),unit:"%",icon:"battery.75percent")}
-                LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10){
-                    ForEach([("capacityAh","总容量","Ah"),("remainingAh","剩余容量","Ah"),("deltaV","电芯压差","V"),("highCellV","最高单体","V"),("lowCellV","最低单体","V"),("temperatureC","电池温度","°C"),("soh","健康度","%"),("cycleCount","循环次数","次")],id:\.0){key,title,unit in MetricRow(title:title,value:value(key,1),unit:unit)}
+                VStack(alignment:.leading,spacing:9) {
+                    Text("电池数据").font(.headline)
+                    LazyVGrid(columns:columns,spacing:10) {
+                        ForEach(batteryItems) { item in
+                            InstrumentMetricCard(instrument:item,reading:reading,classic:classic)
+                        }
+                    }
                 }
-                if let cells=reading?.cells,!cells.isEmpty {
-                    HStack{Text("电芯电压").font(.headline);Spacer();Text("\(cells.count) 串").font(.caption).foregroundStyle(.secondary)}
-                    Chart(Array(cells.enumerated()),id:\.offset){index,value in
-                BarMark(x:.value("电芯",index+1),y:.value("电压",value)).foregroundStyle(cellColor(value,cells:cells)).cornerRadius(3)
-                    }.chartYAxisLabel("V").frame(height:205).hudCard(classic:false)
+                VStack(alignment:.leading,spacing:9) {
+                    HStack {
+                        Text("电芯电压").font(.headline)
+                        Spacer()
+                        if let cells=reading?.cells,!cells.isEmpty { Text("\(cells.count) 串").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let cells=reading?.cells,!cells.isEmpty {
+                        Chart(Array(cells.enumerated()),id:\.offset){index,value in
+                            BarMark(x:.value("电芯",index+1),y:.value("电压",value)).foregroundStyle(cellColor(value,cells:cells)).cornerRadius(3)
+                        }.chartYAxisLabel("V").frame(height:180).hudCard(classic:classic)
+                    } else {
+                        VStack(spacing:7) {
+                            Image(systemName:"chart.bar.xaxis").font(.title2).foregroundStyle(.secondary)
+                            Text("暂无电芯数据").font(.subheadline.weight(.medium))
+                            Text("连接电池后显示单体电压").font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth:.infinity,minHeight:112).hudCard(classic:classic)
+                    }
                 }
-                if let alarms=reading?.text["alarms"],!alarms.isEmpty { Label(alarms,systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                if let alarms=reading?.text["alarms"],!alarms.isEmpty { Label(localizedHardwareText(alarms),systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).hudCard(classic:classic) }
                 HStack(spacing:12){if reading?.values["chargeMosState"] != nil { Label(state("chargeMosState"),systemImage:"bolt.badge.clock") };if reading?.values["dischargeMosState"] != nil { Label(state("dischargeMosState"),systemImage:"bolt.car") }}.font(.caption)
-                Label(model.bluetooth.notices[.battery] ?? "等待电池数据",systemImage:"antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(.secondary)
-                if !model.bluetooth.nearby[.battery,default:[]].isEmpty { DevicePicker(model:model,role:.battery) }
+                Label(model.demo ? "演示数据" : model.bluetooth.notices[.battery] ?? "等待电池数据",systemImage:"antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(.secondary)
+                if !model.bluetooth.nearby[.battery,default:[]].isEmpty { DevicePicker(model:model,role:.battery,classic:classic) }
             }.padding(16).frame(maxWidth:760).frame(maxWidth:.infinity)
         }
     }
-    private func value(_ key:String,_ digits:Int)->String {
-        guard let n=reading?.values[key],n.isFinite else{return "--"}
-        return n.formatted(.number.precision(.fractionLength(digits)))
-    }
-    private func state(_ key:String)->String{reading?.values[key] == 1 ? (key == "chargeMosState" ? "充电 MOS 开":"放电 MOS 开"):(key == "chargeMosState" ? "充电 MOS 关":"放电 MOS 关")}
+    private func state(_ key:String)->String{reading?.values[key] == 1 ? (key == "chargeMosState" ? "充电功率管开启":"放电功率管开启"):(key == "chargeMosState" ? "充电功率管关闭":"放电功率管关闭")}
 }
 
 private struct RidePage:View {
@@ -357,8 +412,8 @@ private struct RidePage:View {
     @State private var detail:RideRecord?
     private var livePoints:[TrackPoint]{model.location.points}
     private var completedRides:[RideRecord]{
-        let activeID=model.rideRecorder.current?.id
-        return model.state.history.rides.filter{$0.id != activeID}
+        let activeStart=model.rideRecorder.current?.startTime
+        return model.state.history.rides.filter{$0.startTime != activeStart}
     }
     var body:some View {
         ScrollView {
@@ -403,8 +458,10 @@ private struct SpeedPage:View {
 
 private struct SettingsPage:View {
     @Bindable var model:AppModel
+    var scan:(Role)->Void
     var export:(BackupCategory)->Void
     var importFile:()->Void
+    var exportDiagnostics:()->Void
     @State private var password=""
     @State private var showDiagnostics=false
     var body:some View {
@@ -417,8 +474,8 @@ private struct SettingsPage:View {
                 LabeledContent("蓝石口令 / LANBAO 配对码") { TextField("仅适用于你的设备",text:binding(\.batteryMatchCode)).textInputAutocapitalization(.never).autocorrectionDisabled() }
                 SecureField("控制器连接密码（如需要）",text:$password)
                     .onChange(of:password){_,value in SecretStore.save(value,key:"\(model.state.settings.controllerProfile).password")}
-                Button("扫描电池"){model.scan(.battery)}
-                Button("扫描控制器"){model.scan(.motor)}
+                Button("扫描电池"){scan(.battery)}
+                Button("扫描控制器"){scan(.motor)}
             }
             Section("仪表设置") {
                 LabeledContent("车辆名称"){TextField("车辆",text:binding(\.vehicleName)).multilineTextAlignment(.trailing)}
@@ -449,13 +506,28 @@ private struct SettingsPage:View {
                 Text("设备标识和读取数据仅保存在本机。甲胄读数尚未实车标定时将保留原始值，避免把未知缩放误当成可信电气读数。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("查看连接诊断",systemImage:"stethoscope"){showDiagnostics=true}
+                Button("导出脱敏诊断",systemImage:"square.and.arrow.up",action:exportDiagnostics)
                 Text("iOS \(UIDevice.current.systemVersion) · 应用 1.0").font(.caption2).foregroundStyle(.tertiary)
             }
         }
         .sheet(isPresented:$showDiagnostics) {
             NavigationStack { List {
-                Section("电池") { Text(model.bluetooth.notices[.battery] ?? "未连接");Text("设备 \(model.bluetooth.connected[.battery] ?? "--")") }
-                Section("控制器") { Text(model.bluetooth.notices[.motor] ?? "未连接");Text("设备 \(model.bluetooth.connected[.motor] ?? "--")") }
+                Section("电池") {
+                    Text(model.bluetooth.notices[.battery] ?? "未连接")
+                    Text("设备 \(model.bluetooth.connected[.battery] ?? "--")")
+                    Text("遥测状态：\(diagnosticStatus(.battery))")
+                }
+                Section("控制器") {
+                    Text(model.bluetooth.notices[.motor] ?? "未连接")
+                    Text("设备 \(model.bluetooth.connected[.motor] ?? "--")")
+                    Text("遥测状态：\(diagnosticStatus(.motor))")
+                }
+                Section("本次连接峰值") {
+                    ForEach(Array(model.bluetooth.peakValues(.motor).keys.sorted()),id:\.self) { key in
+                        LabeledContent(localizedRawLabel(key),value:model.bluetooth.peakValues(.motor)[key,default:0].formatted(.number.precision(.fractionLength(1))))
+                    }
+                    if model.bluetooth.peakValues(.motor).isEmpty { Text("暂无控制器遥测") }
+                }
                 Section("系统") { Text("蓝牙状态：\(bluetoothStateText)");Text("GPS 精度：\(model.location.accuracyM.map(String.init(describing:)) ?? "--")");Text("CoreBluetooth 使用私有设备标识符，iOS 不提供蓝牙 MAC 地址。") }
             }.navigationTitle("连接诊断").toolbar{ToolbarItem(placement:.topBarTrailing){Button("完成"){showDiagnostics=false}}} }
         }
@@ -471,9 +543,17 @@ private struct SettingsPage:View {
         @unknown default: "未知"
         }
     }
+    private func diagnosticStatus(_ role:Role)->String {
+        if model.demo { return "演示" }
+        return switch model.bluetooth.telemetryStatus(role) {
+        case .waiting: "等待数据"
+        case .live: "正常"
+        case .stale: "超时"
+        }
+    }
     private func roleSection(_ role:Role)->some View {
         Picker(role == .battery ? "电池协议":"控制器协议",selection: role == .battery ? binding(\.batteryProfile):binding(\.controllerProfile)) {
-            ForEach(role.profiles.keys.sorted(),id:\.self){key in Text(role.profiles[key] ?? key).tag(key)}
+            ForEach(role.profiles.keys.sorted(),id:\.self){key in Text(localizedProfileName(role:role,profile:key)).tag(key)}
         }
         .onChange(of:role == .battery ? model.state.settings.batteryProfile:model.state.settings.controllerProfile){_,_ in model.bluetooth.disconnect(role);model.settingsChanged()}
     }
@@ -486,6 +566,7 @@ private struct SettingsPage:View {
                     else if !isOn {value.dashboardKeys.removeAll{$0==key}}
                     if value.dashboardKeys.isEmpty {value.dashboardKeys=["speedKmh"]}
                     model.settingsStore.value=value
+                    model.state.settings=value
                 })){Text("\(label) · \(unit)")}
             }
         }
@@ -504,10 +585,35 @@ private struct SettingsPage:View {
 private struct DevicePicker:View {
     @Bindable var model:AppModel
     let role:Role
+    var classic:Bool=false
     var body:some View {
         VStack(alignment:.leading,spacing:8){Text("附近的\(role.title)").font(.headline)
-            ForEach(model.bluetooth.nearby[role,default:[]]){device in Button{model.connect(device,role:role)}label:{HStack{Image(systemName:role == .motor ? "bolt.car":"battery.100percent");VStack(alignment:.leading){Text(device.name).font(.subheadline.weight(.medium));Text(device.suggestion.flatMap{role.profiles[$0]} ?? "点按后选择协议").font(.caption).foregroundStyle(.secondary)};Spacer();Text("\(device.rssi) dBm").font(.caption2.monospaced()).foregroundStyle(.tertiary)}.contentShape(Rectangle())}.buttonStyle(.plain).padding(7)}
-        }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.thinMaterial,in:RoundedRectangle(cornerRadius:14))
+            ForEach(model.bluetooth.nearby[role,default:[]]){device in Button{model.connect(device,role:role)}label:{HStack{Image(systemName:role == .motor ? "bolt.car":"battery.100percent");VStack(alignment:.leading){Text(device.name).font(.subheadline.weight(.medium));Text(device.suggestion.map{localizedProfileName(role: role, profile: $0)} ?? "点按后选择协议").font(.caption).foregroundStyle(.secondary)};Spacer();Text("\(device.rssi) dBm").font(.caption2.monospaced()).foregroundStyle(.tertiary)}.contentShape(Rectangle())}.buttonStyle(.plain).padding(7)}
+        }.frame(maxWidth:.infinity,alignment:.leading).hudCard(classic:classic)
+    }
+}
+
+private struct InstrumentMetricCard:View {
+    let instrument:Instrument
+    let reading:Reading?
+    let classic:Bool
+    private var style:(title:String,unit:String,digits:Int,icon:String,color:Color) { instrument.style }
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:6) {
+                Image(systemName:style.icon).font(.caption.weight(.semibold)).foregroundStyle(style.color)
+                Text(style.title).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            HStack(alignment:.firstTextBaseline,spacing:3) {
+                Text(instrument.formatted(instrument.number(reading)))
+                    .font(.system(size:25,weight:.medium,design:.rounded).monospacedDigit())
+                    .minimumScaleFactor(0.58).lineLimit(1)
+                Text(style.unit).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth:.infinity,minHeight:74,alignment:.leading)
+        .hudCard(classic:classic)
+        .accessibilityElement(children:.combine)
     }
 }
 
@@ -570,4 +676,23 @@ private func cellColor(_ value:Double,cells:[Double])->Color {
     if value==cells.max(){return .orange}
     if value==cells.min(){return .cyan}
     return .blue
+}
+private func localizedControllerStatus(_ value: String) -> String {
+    value
+}
+private func localizedProfileName(role: Role, profile: String) -> String {
+    role.profiles[profile] ?? profile
+}
+private func localizedHardwareText(_ value: String) -> String {
+    value.replacingOccurrences(of: "BMS", with: "电池管理系统", options: .caseInsensitive)
+}
+private func localizedRawLabel(_ key: String) -> String {
+    let labels = [
+        "busVoltageV": "母线电压", "busCurrentA": "母线电流", "motorRpm": "电机转速",
+        "motorTemperatureC": "电机温度", "phaseCurrentSingleA": "相线电流", "mosTemperatureC": "功率管温度",
+        "controllerTemperatureC": "控制器温度", "controllerSpeedKmh": "控制器速度",
+        "controllerSupplyVoltageV": "控制器供电电压", "throttlePercent": "转把开度",
+        "powerW": "功率", "rawFaultCode": "原始故障码", "gearText": "档位"
+    ]
+    return labels[key] ?? "其他参数"
 }

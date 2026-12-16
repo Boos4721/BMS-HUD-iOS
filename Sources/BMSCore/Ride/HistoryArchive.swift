@@ -9,8 +9,16 @@ public struct ImportResult: Sendable, Equatable {
     self.speedsAdded = speedsAdded
   }
 }
-public enum HistoryBackupError: Error, Equatable {
+public enum HistoryBackupError: Error, Equatable, LocalizedError {
   case invalidJSON, wrongFormat, unsupportedVersion, categoryMismatch
+  public var errorDescription: String? {
+    switch self {
+    case .invalidJSON: "备份文件不是有效的 JSON。"
+    case .wrongFormat: "请选择 BMS-HUD 历史记录备份。"
+    case .unsupportedVersion: "此备份来自更新版本，请先更新应用。"
+    case .categoryMismatch: "备份记录类型与导入选项不一致。"
+    }
+  }
 }
 
 /// Codable storage payload and Android-compatible V1 interchange.
@@ -20,6 +28,15 @@ public struct HistoryArchive: Codable, Sendable {
   public init(rides: [RideRecord] = [], speeds: [SpeedRecord] = []) {
     self.rides = rides
     self.speeds = speeds
+  }
+
+  /// A live recording's end time changes at every tick. Replace its checkpoints
+  /// by start time so periodic saves and the final stop remain one history row.
+  public mutating func saveRide(_ record: RideRecord) {
+    rides.removeAll { $0.startTime == record.startTime }
+    rides.append(record)
+    rides.sort { $0.startTime > $1.startTime }
+    rides = Array(rides.prefix(100))
   }
 
   public func export(
@@ -131,6 +148,9 @@ public struct HistoryArchive: Codable, Sendable {
         "consumedWh": ride.consumedWh == nil,
       ],
       "track": ["version": 1, "points": track], "telemetry": ["version": 1, "points": telemetry],
+      "iosSpeedTelemetry": ride.telemetry.filter { $0.voltageV == nil || $0.currentA == nil }.map {
+        [$0.timestamp, $0.speedKmh] as [Any]
+      },
     ]
   }
 
@@ -154,6 +174,9 @@ public struct HistoryArchive: Codable, Sendable {
         "gpsAccuracyText": record.accuracyM.map { "±\(decimal($0, 0))" } ?? "±0",
         "altitudeText": record.altitudeM.map { decimal($0, 0) } ?? "0", "brakeCount": 0,
         "accelCount": 0,
+        "iosUnavailableMetrics": ["energyWh": record.energyWh == nil, "accuracyM": record.accuracyM == nil,
+                                  "altitudeM": record.altitudeM == nil],
+        "startTime": record.startTime, "endTime": record.endTime, "elapsedMs": record.elapsedMs,
       ]
     }
     return [
@@ -164,6 +187,7 @@ public struct HistoryArchive: Codable, Sendable {
       "energyWh": record.energyWh.map(finite) ?? 0,
       "accuracyM": record.accuracyM.map(finite) ?? NSNull(),
       "altitudeM": record.altitudeM.map(finite) ?? NSNull(),
+      "iosUnavailableMetrics": ["energyWh": record.energyWh == nil],
     ]
   }
 
@@ -193,6 +217,11 @@ public struct HistoryArchive: Codable, Sendable {
     }.sorted { $0.timestamp < $1.timestamp }.sampled(limit: 360)
     let rawTelemetry = (object["telemetry"] as? [String: Any])?["points"] ?? object["telemetry"]
     var telemetryByTime: [Int64: RideTelemetryPoint] = [:]
+    for item in object["iosSpeedTelemetry"] as? [[Any]] ?? [] {
+      guard item.count == 2, let timestamp = integer(item[0]), (start...end).contains(timestamp),
+            let speed = number(item[1]), speed.isFinite, speed >= 0 else { continue }
+      telemetryByTime[timestamp] = RideTelemetryPoint(timestamp: timestamp, speedKmh: speed)
+    }
     for item in (rawTelemetry as? [Any]) ?? [] {
       guard let values = item as? [Any], values.count >= 4,
         let timestamp = integer(values[0]), (start...end).contains(timestamp),
@@ -243,13 +272,16 @@ public struct HistoryArchive: Codable, Sendable {
       number(object["accuracyM"]) ?? number(fromLabel: object["gpsAccuracyText"] as? String)
     let altitude =
       number(object["altitudeM"]) ?? number(fromLabel: object["altitudeText"] as? String)
+    let unavailable = object["iosUnavailableMetrics"] as? [String: Bool] ?? [:]
     return SpeedRecord(
       id: id, name: object["name"] as? String ?? "车辆名称", startTime: startTime, endTime: end,
       elapsedMs: elapsed,
       maxSpeedKmh: compat(object, "maxSpeedKmh", "maxSpeedText"),
       averageSpeedKmh: compat(object, "averageSpeedKmh", "avgSpeedText"),
       distanceKm: compat(object, "distanceKm", "distanceKmText"),
-      energyWh: compat(object, "energyWh", "energyWhText"), accuracyM: accuracy, altitudeM: altitude
+      energyWh: unavailable["energyWh"] == true ? nil : compat(object, "energyWh", "energyWhText"),
+      accuracyM: unavailable["accuracyM"] == true ? nil : accuracy,
+      altitudeM: unavailable["altitudeM"] == true ? nil : altitude
     )
   }
 
