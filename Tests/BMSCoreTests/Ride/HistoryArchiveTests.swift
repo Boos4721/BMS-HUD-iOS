@@ -6,6 +6,25 @@ import Testing
 struct HistoryArchiveTests {
   let base: Int64 = 1_700_000_000_000
 
+  @Test func liveCheckpointsAndFinalStopProduceOneHistoryRow() {
+    var archive = HistoryArchive()
+    for second in 1...30 {
+      archive.saveRide(RideRecord(startTime: base, endTime: base + Int64(second) * 1_000,
+                                 distanceKm: Double(second) / 100))
+    }
+    #expect(archive.rides.count == 1)
+    #expect(archive.rides.first?.endTime == base + 30_000)
+    archive.saveRide(RideRecord(startTime: base + 60_000, endTime: base + 61_000))
+    #expect(archive.rides.count == 2)
+    #expect(archive.rides.first?.startTime == base + 60_000)
+    for second in 1...110 {
+      let start = base + Int64(second) * 100_000
+      archive.saveRide(RideRecord(startTime: start, endTime: start + 1_000))
+    }
+    #expect(archive.rides.count == 100)
+    #expect(archive.rides.first?.startTime == base + 11_000_000)
+  }
+
   @Test func exportImportsAndroidShapeAndDeduplicates() throws {
     let point = TrackPoint(
       latitude: 39.908823, longitude: 116.397470, timestamp: base, speedKmh: 30, accuracyM: 4)
@@ -101,5 +120,24 @@ struct HistoryArchiveTests {
       try archive.merge(JSONSerialization.data(withJSONObject: wrong), category: .ride)
     }
     #expect(throws: HistoryBackupError.invalidJSON) { try archive.merge(Data([0, 0, 0])) }
+  }
+
+  @Test func standaloneRideAndSpeedRoundTripWithoutInventingElectricalValues() throws {
+    let ride = RideRecord(startTime: base, endTime: base + 10_000,
+                          telemetry: [RideTelemetryPoint(timestamp: base + 1_000, speedKmh: 24)])
+    let speed = SpeedRecord(id: "standalone", startTime: base, endTime: base + 10_001)
+    let source = HistoryArchive(rides: [ride], speeds: [speed])
+    let data = try source.export()
+    var restored = HistoryArchive()
+    let imported = try restored.merge(data)
+    #expect(imported == ImportResult(ridesAdded: 1, speedsAdded: 1))
+    #expect(restored.rides.first?.telemetry == ride.telemetry)
+    #expect(restored.rides.first?.consumedWh == nil)
+    #expect(restored.rides.first?.maxPowerW == nil)
+    #expect(restored.speeds.first?.energyWh == nil)
+    #expect(restored.speeds.first?.accuracyM == nil)
+    #expect(restored.speeds.first?.altitudeM == nil)
+    #expect(restored.speeds.first?.startTime == base)
+    #expect(restored.speeds.first?.endTime == base + 10_001)
   }
 }

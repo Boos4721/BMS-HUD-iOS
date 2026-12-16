@@ -17,7 +17,7 @@ import BMSCore
     private var timer: Task<Void, Never>?
     private var saveTimer: Task<Void, Never>?
     private var archive = HistoryArchive()
-    private var previousRideID = ""
+    private var previousRideStartTime: Int64?
     private var lastRideSaveAt: Int64 = 0
 
     init() throws {
@@ -96,17 +96,33 @@ import BMSCore
     }
     func setTheme(_ theme: String) { state.settings.theme = theme; settingsStore.value = state.settings; settingsChanged() }
     func export(_ category: BackupCategory) throws -> Data { try archive.export(category: category) }
+    func exportDiagnostics() throws -> Data {
+        let channels = Role.allCases.map { role in
+            ConnectionDiagnostics.Channel(role: role,
+                profile: role == .battery ? state.settings.batteryProfile : state.settings.controllerProfile,
+                connected: demo || bluetooth.connected[role] != nil,
+                status: demo ? .live : bluetooth.telemetryStatus(role),
+                reading: role == .battery ? (demo ? state.battery : hub.battery) : (demo ? state.controller : hub.controller),
+                peakValues: demo ? [:] : bluetooth.peakValues(role))
+        }
+        return try ConnectionDiagnostics(demo: demo, channels: channels).export()
+    }
     func importBackup(_ data: Data, category: BackupCategory = .all) throws {
+        if demo { endDemo() }
         _ = try archive.merge(data, category: category); state.history = archive; saveHistory()
     }
     func clearHistory() { archive = HistoryArchive(); state.history = archive; saveHistory() }
-    func archiveRides(_ rides:[RideRecord]) { archive.rides=rides;saveHistory() }
+    func archiveRides(_ rides:[RideRecord]) {
+        if demo { state.history.rides = rides; return }
+        archive.rides=rides;saveHistory()
+    }
     var canStartDemo: Bool {
         bluetooth.scanRole == nil && Role.allCases.allSatisfy { bluetooth.id($0) == nil }
             && !rideRecorder.isRiding && !speedRecorder.running
     }
     func endDemo() {
         demo = false
+        state.history = archive
         state.battery = hub.battery
         state.controller = hub.controller
         refresh()
@@ -114,9 +130,10 @@ import BMSCore
     func addDemoSample() {
         guard canStartDemo else { return }
         demo = true
+        state.history = DemoData.history()
         state.batteryOnline = true; state.controllerOnline = true
         state.battery = Reading(values:["voltageV":72.4,"currentA":8.2,"powerW":594.0,"soc":76,"capacityAh":45,"remainingAh":34.2,"deltaV":0.016,"temperatureC":31.4,"seriesCount":20], cells:(0..<20).map{3.60+Double(($0*7)%20)/1000}, temperatures:[30.8,31.4], raw:["sample":1])
-        state.controller = Reading(values:["busVoltageV":72.2,"busCurrentA":8.5,"powerW":613,"motorRpm":1320,"phaseCurrentSingleA":25,"motorTemperatureC":48,"mosTemperatureC":51], text:["gearText":"SPORT","directionText":"前进","runtimeStateText":"运行","model":"DS11_1"],raw:["busVoltageV":72,"busCurrentA":8,"phaseCurrentSingleA":25],uncalibrated:true)
+        state.controller = Reading(values:["busVoltageV":72.2,"busCurrentA":8.5,"powerW":613,"motorRpm":1320,"phaseCurrentSingleA":25,"motorTemperatureC":48,"mosTemperatureC":51], text:["gearText":"SPORT","directionText":"前进","runtimeStateText":"运行","model":"DS11_1"],raw:["busVoltageV":72,"busCurrentA":8,"phaseCurrentSingleA":25])
         refresh()
     }
     func refresh() {
@@ -178,8 +195,9 @@ import BMSCore
         if !wasRiding && rideRecorder.isRiding { location.startRecording() }
         if wasRiding && !rideRecorder.isRiding { location.stopRecording() }
         if speedRecorder.running {
+            let power = voltage.flatMap { v in current.map { v * $0 } }
             speedRecorder.update(timestamp:stamp,speedKmh:state.speedKmh ?? 0,
-                powerW:(voltage ?? 0)*(current ?? 0),accuracyM:location.accuracyM)
+                powerW:power,accuracyM:location.accuracyM)
         }
         state.ride=rideRecorder.current
         saveCurrentRideIfNeeded()
@@ -190,26 +208,20 @@ import BMSCore
     }
     private func saveCurrentRideIfNeeded() {
         guard rideRecorder.isRiding, let ride=rideRecorder.current else { return }
-        guard ride.id != previousRideID || stamp - lastRideSaveAt >= 10_000 else { return }
+        guard ride.startTime != previousRideStartTime || stamp - lastRideSaveAt >= 10_000 else { return }
         upsertRide(ride)
         state.history = archive
         historyStore.save(archive)
-        previousRideID=ride.id
+        previousRideStartTime=ride.startTime
         lastRideSaveAt=stamp
     }
     private func upsertRide(_ record: RideRecord) {
-        if let index=archive.rides.firstIndex(where:{$0.id==record.id}) {
-            archive.rides[index]=record
-        } else {
-            archive.rides.insert(record,at:0)
-        }
-        archive.rides.sort{$0.startTime > $1.startTime}
-        archive.rides=Array(archive.rides.prefix(100))
+        archive.saveRide(record)
     }
     private func saveHistory() {
         state.history=archive
         historyStore.save(archive)
-        previousRideID=""
+        previousRideStartTime=nil
         lastRideSaveAt=0
     }
 }

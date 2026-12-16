@@ -142,8 +142,9 @@ public struct SpeedSession: Sendable {
     let elapsed = timestamp - (lastTick ?? timestamp)
     let hours = Double(elapsed <= 5_000 ? elapsed : 0) / 3_600_000
     record.distanceKm += rawSpeed * hours
-    record.energyWh =
-      (record.energyWh ?? 0) + max(0, powerW.flatMap { $0.isFinite ? $0 : nil } ?? 0) * hours
+    if let powerW, powerW.isFinite {
+      record.energyWh = (record.energyWh ?? 0) + max(0, powerW) * hours
+    }
     record.endTime = timestamp
     record.elapsedMs = timestamp - record.startTime
     rawMax = max(rawMax, rawSpeed)

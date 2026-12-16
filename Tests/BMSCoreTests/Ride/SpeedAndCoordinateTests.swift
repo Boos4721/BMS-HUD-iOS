@@ -6,6 +6,21 @@ import Testing
 struct SpeedAndCoordinateTests {
   let base: Int64 = 1_700_000_000_000
 
+  @Test func standaloneSpeedSessionKeepsMissingEnergyUnknown() throws {
+    var session = SpeedSession()
+    session.start(at: base)
+    session.update(timestamp: base + 1_000, speedKmh: 36)
+    session.update(timestamp: base + 2_000, speedKmh: 36, powerW: .nan)
+    let stopped = session.stop(at: base + 2_000)
+    let record = try #require(stopped)
+    #expect(record.energyWh == nil)
+    #expect(record.distanceKm == 0.02)
+    session.reset()
+    session.start(at: base + 10_000)
+    session.update(timestamp: base + 11_000, speedKmh: 0, powerW: 0)
+    #expect(session.current?.energyWh == 0)
+  }
+
   @Test func controllerAndGpsSpeedValidateUnitsAndFallback() {
     let calculated = VehicleSpeed.controller(rpm: 600, circumferenceMm: 1_800, reductionRatio: 2)
     #expect(abs((calculated ?? 0) - 32.4) < 1e-10)

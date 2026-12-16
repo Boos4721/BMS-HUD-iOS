@@ -35,6 +35,7 @@ import BMSCore
         }
     }
     func startRecording() {
+        points.removeAll()
         recording = true
         if location.authorizationStatus == .authorizedWhenInUse { location.requestAlwaysAuthorization() }
         location.allowsBackgroundLocationUpdates = location.authorizationStatus == .authorizedAlways

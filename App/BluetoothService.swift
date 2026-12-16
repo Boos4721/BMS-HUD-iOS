@@ -35,14 +35,17 @@ struct NearbyPeripheral: Identifiable {
         var channelSelectionStarted = false
         var epoch = UUID()
         var queued = [[UInt8]]()
+        var peakValues = [String: Double]()
         var startupTimer: Task<Void, Never>?
         var flowTimer: Task<Void, Never>?
         var pollTimer: Task<Void, Never>?
         var watchdog: Task<Void, Never>?
         var connectedAt: Date?
         var hasTelemetry = false
+        var telemetryWatchdog: TelemetryWatchdog
         init(role: Role, profile: String, peripheral: CBPeripheral, decoder: any DeviceProtocol) {
             self.role = role; self.profile = profile; self.peripheral = peripheral; self.decoder = decoder
+            telemetryWatchdog = TelemetryWatchdog(timeout: profile == "jiazhou" ? 4 : 12)
         }
     }
 
@@ -113,6 +116,8 @@ struct NearbyPeripheral: Identifiable {
         } else { scan(role) }
     }
     func id(_ role: Role) -> UUID? { sessions[role]?.peripheral.identifier }
+    func telemetryStatus(_ role: Role) -> TelemetryWatchdog.Status { sessions[role]?.telemetryWatchdog.status ?? .waiting }
+    func peakValues(_ role: Role) -> [String: Double] { sessions[role]?.peakValues ?? [:] }
     private func hubID(_ role: Role) -> UUID? { role == .battery ? hub.batteryID : hub.controllerID }
     private static func savedPeripheralKey(for role: Role) -> String { "ble.device.\(role.rawValue)" }
     private func savedPeripheralID(for role: Role) -> UUID? {
@@ -131,7 +136,9 @@ struct NearbyPeripheral: Identifiable {
                 ? BatteryDecoder(profile: profile, matchCode: settings.batteryMatchCode, channel: settings.batteryChannel, deviceName: p.name ?? "")
                 : MotorDecoder(profile: profile, password: SecretStore.load("\(profile).password"))
             let session = Session(role: role, profile: profile, peripheral: p, decoder: decoder)
-            sessions[role] = session; p.delegate = self; session.connectedAt = .now; p.discoverServices(nil)
+            sessions[role] = session; p.delegate = self; session.connectedAt = .now
+            session.telemetryWatchdog.start(at: ProcessInfo.processInfo.systemUptime)
+            p.discoverServices(nil)
         }
     }
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
@@ -148,7 +155,9 @@ struct NearbyPeripheral: Identifiable {
     }
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
         guard let s = sessions.values.first(where: { $0.peripheral === p }) else { return }
-        notices[s.role] = "已连接，正在发现服务"; s.connectedAt = .now; p.discoverServices(nil)
+        notices[s.role] = "已连接，正在发现服务"; s.connectedAt = .now
+        s.telemetryWatchdog.start(at: ProcessInfo.processInfo.systemUptime)
+        p.discoverServices(nil)
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
         guard let s = sessions.values.first(where: { $0.peripheral === p }) else { return }
@@ -221,19 +230,22 @@ struct NearbyPeripheral: Identifiable {
             }
         }
         connected[s.role] = p.name ?? "车辆设备"; notices[s.role] = s.decoder.notice ?? "已连接，等待车辆数据"
-        s.startupTimer?.cancel()
-        s.startupTimer = Task { [weak self, weak s] in
-            guard let s, let self else { return }
-            try? await Task.sleep(for: .seconds(max(0, (s.decoder as? MotorDecoder)?.startDelay ?? 0.1)))
-            guard self.sessions[s.role] === s else { return }
-            self.writeSetup(s)
-        }
+        s.telemetryWatchdog.start(at: ProcessInfo.processInfo.systemUptime)
+        s.watchdog?.cancel()
+        startSetup(s)
         s.watchdog = Task { [weak self, weak s] in
             while let s, let self, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard self.sessions[s.role] === s else { return }
-                if !s.hasTelemetry, let started = s.connectedAt, Date.now.timeIntervalSince(started) > 12 {
-                    self.notices[s.role] = "已连接蓝牙，暂无遥测数据。检查协议型号和接线。"
+                guard !Task.isCancelled, self.sessions[s.role] === s else { return }
+                let timedOut = s.telemetryWatchdog.timedOut(at: ProcessInfo.processInfo.systemUptime)
+                if timedOut {
+                    s.hasTelemetry = false
+                    self.hub.clear(s.role)
+                    if s.profile == "jiazhou" {
+                        self.recover(s, reason: "甲胄数据中断，正在重新握手")
+                    } else {
+                        self.notices[s.role] = "蓝牙已连接，遥测数据已过期。请检查设备或重新连接。"
+                    }
                 } else if s.hasTelemetry { self.notices[s.role] = s.decoder.notice ?? "实时数据正常" }
             }
         }
@@ -242,6 +254,11 @@ struct NearbyPeripheral: Identifiable {
         guard let s = session(p), error == nil, let data = c.value else { return }
         for sample in s.decoder.ingest(Array(data)) {
             s.hasTelemetry = true
+            s.telemetryWatchdog.received(at: ProcessInfo.processInfo.systemUptime)
+            for (key, value) in sample.values where value.isFinite {
+                let previous = s.peakValues[key] ?? value
+                s.peakValues[key] = abs(value) > abs(previous) ? value : previous
+            }
             notices[s.role] = s.decoder.notice ?? "实时数据正常"
             hub.update(DeviceSample(role: s.role, peripheralID: p.identifier,
                                     name: p.name ?? "车辆设备", reading: sample))
@@ -260,16 +277,36 @@ struct NearbyPeripheral: Identifiable {
         if !commands.isEmpty { s.queued = commands; drain(s) }
         else { schedulePoll(s) }
     }
+    private func startSetup(_ s: Session) {
+        s.startupTimer?.cancel()
+        let epoch = s.epoch
+        s.startupTimer = Task { [weak self, weak s] in
+            guard let s, let self else { return }
+            try? await Task.sleep(for: .seconds(max(0, (s.decoder as? MotorDecoder)?.startDelay ?? 0.1)))
+            guard !Task.isCancelled, self.sessions[s.role] === s, s.epoch == epoch else { return }
+            self.writeSetup(s)
+        }
+    }
+    private func recover(_ s: Session, reason: String) {
+        s.epoch = UUID()
+        s.startupTimer?.cancel(); s.flowTimer?.cancel(); s.pollTimer?.cancel()
+        s.queued.removeAll()
+        s.decoder.reset()
+        notices[s.role] = reason
+        startSetup(s)
+    }
     private func schedulePoll(_ s: Session) {
         guard s.pollTimer == nil || s.pollTimer?.isCancelled == true else { return }
+        let epoch = s.epoch
         s.pollTimer = Task { [weak self, weak s] in
             guard let s, let self else { return }
             while !Task.isCancelled, self.sessions[s.role] === s {
                 try? await Task.sleep(for: .milliseconds(Int(s.decoder.pollInterval * 1000)))
+                guard !Task.isCancelled, self.sessions[s.role] === s, s.epoch == epoch else { return }
                 let frames = s.decoder.poll()
                 for frame in frames { self.transmit(frame, session:s) }
             }
-            if self.sessions[s.role] === s { s.pollTimer = nil }
+            if self.sessions[s.role] === s, s.epoch == epoch { s.pollTimer = nil }
         }
     }
     private func transmit(_ bytes: [UInt8], session s: Session) {
@@ -281,14 +318,17 @@ struct NearbyPeripheral: Identifiable {
     private func drain(_ s: Session) {
         guard !s.queued.isEmpty else { schedulePoll(s); return }
         let data=s.queued.removeFirst(); transmit(data,session:s)
+        let epoch = s.epoch
         if s.channel?.withoutResponse == true { s.flowTimer=Task { [weak self,weak s] in
-            try? await Task.sleep(for:.milliseconds(140)); guard let self, let s else { return }; self.drain(s)
+            try? await Task.sleep(for:.milliseconds(140))
+            guard !Task.isCancelled, let self, let s, self.sessions[s.role] === s, s.epoch == epoch else { return }
+            self.drain(s)
         }}
     }
     private func fail(_ s: Session?, _ message: String) {
         guard let s else { return }
         notices[s.role]=message; hub.clear(s.role)
-        s.flowTimer?.cancel(); s.pollTimer?.cancel(); s.watchdog?.cancel()
+        s.startupTimer?.cancel(); s.flowTimer?.cancel(); s.pollTimer?.cancel(); s.watchdog?.cancel()
         central.cancelPeripheralConnection(s.peripheral)
     }
     private func session(_ p: CBPeripheral) -> Session? { sessions.values.first { $0.peripheral === p } }
