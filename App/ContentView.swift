@@ -678,7 +678,7 @@ private func cellColor(_ value:Double,cells:[Double])->Color {
     return .blue
 }
 private func localizedControllerStatus(_ value: String) -> String {
-    value
+    value.replacingOccurrences(of: "BMS", with: "电池管理系统", options: .caseInsensitive)
 }
 private func localizedProfileName(role: Role, profile: String) -> String {
     role.profiles[profile] ?? profile
